@@ -1,0 +1,8 @@
+# Dependências instaladas pelo npm
+node_modules/
+
+# Variáveis de ambiente e informações sensíveis
+.env
+
+# Chave privada de acesso administrativo ao Firebase
+serviceAccountKey.json
