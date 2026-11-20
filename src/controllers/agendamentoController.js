@@ -2,35 +2,24 @@
 /*
  * CONTROLLER DE AGENDAMENTOS
  *
- * Responsabilidade:
- * Receber as requisições HTTP relacionadas aos agendamentos,
- * verificar os dados básicos e chamar o serviço responsável
- * pelas regras de negócio.
- *
- * O controller não acessa diretamente o Firestore.
- * Ele também transforma os erros do service em respostas HTTP.
+ * Recebe as requisições HTTP e encaminha os dados
+ * para os serviços responsáveis pelas regras de negócio.
  */
-
-const agendamentoService = require('../services/agendamentoService');
 
 const {
     criarAgendamento,
-    ErroAplicacao
+    criarAgendamentoAdmin,
+    editarAgendamentoAdmin,
+    cancelarAgendamentoAdmin
 } = require('../services/agendamentoService');
 
 /*
  * POST /api/agendamentos
  *
- * Fluxo:
- * 1. Verifica se o corpo da requisição é válido.
- * 2. Confere os campos obrigatórios.
- * 3. Valida os formatos básicos.
- * 4. Chama o serviço de agendamentos.
- * 5. Retorna sucesso ou trata o erro recebido.
+ * Criação de agendamento pelo site público.
  */
 async function criar(req, res) {
     try {
-        // Garante que o corpo recebido seja um objeto válido.
         if (
             !req.body ||
             typeof req.body !== 'object' ||
@@ -43,7 +32,6 @@ async function criar(req, res) {
             });
         }
 
-        // Extrai os dados enviados pelo site.
         const {
             data,
             hora,
@@ -54,7 +42,6 @@ async function criar(req, res) {
             raclub
         } = req.body;
 
-        // Verifica se os campos obrigatórios foram informados.
         if (
             !data ||
             !hora ||
@@ -69,8 +56,6 @@ async function criar(req, res) {
             });
         }
 
-        // Confere o formato básico do horário.
-        // As regras de expediente são verificadas no service.
         if (
             typeof hora !== 'string' ||
             !/^([01]\d|2[0-3]):[0-5]\d$/.test(hora)
@@ -82,7 +67,6 @@ async function criar(req, res) {
             });
         }
 
-        // Produtos é opcional, mas precisa ser um array quando enviado.
         if (produtos !== undefined && !Array.isArray(produtos)) {
             return res.status(400).json({
                 sucesso: false,
@@ -91,10 +75,7 @@ async function criar(req, res) {
             });
         }
 
-        // Encaminha os dados ao service.
-        // Os valores padrão são aplicados quando os campos opcionais
-        // não são enviados pelo site.
-        const agendamento = await agendamentoService.criarAgendamento({
+        const agendamento = await criarAgendamento({
             data,
             hora,
             profissionalId,
@@ -104,7 +85,6 @@ async function criar(req, res) {
             raclub: raclub || { status: 'nao' }
         });
 
-        // HTTP 201 indica que o agendamento foi criado.
         return res.status(201).json({
             sucesso: true,
             mensagem: 'Agendamento realizado com sucesso!',
@@ -112,47 +92,192 @@ async function criar(req, res) {
         });
 
     } catch (error) {
-        /*
-         * Erros esperados:
-         * O service utiliza a classe ErroAplicacao para informar
-         * o status HTTP e o código correspondente.
-         *
-         * Não precisamos comparar mensagens de texto.
-         */
-        if (error.statusCode && error.code) {
-            return res.status(error.statusCode).json({
-                sucesso: false,
-                mensagem: error.message,
-                codigo: error.code
-            });
-        }
-
-        if (error instanceof ErroAplicacao) {
-    return res.status(error.statusCode).json({
-        sucesso: false,
-        mensagem: error.message,
-        codigo: error.code
-    });
-}
-
-        /*
-         * Erros inesperados:
-         * São registrados no terminal porque podem indicar
-         * problemas de infraestrutura, Firestore ou programação.
-         *
-         * Não enviamos detalhes internos ao navegador.
-         */
-        console.error('Erro inesperado ao criar agendamento:', error);
-
-        return res.status(500).json({
-            sucesso: false,
-            mensagem: 'Não foi possível realizar o agendamento.',
-            codigo: 'ERRO_INTERNO'
-        });
+        return tratarErroAgendamento(error, res);
     }
 }
 
-// Exporta o controller para utilização nas rotas.
+/*
+ * POST /api/agendamentos/admin
+ *
+ * Criação manual de agendamento pelo painel administrativo.
+ */
+async function criarAdmin(req, res) {
+    try {
+        if (
+            !req.body ||
+            typeof req.body !== 'object' ||
+            Array.isArray(req.body)
+        ) {
+            return res.status(400).json({
+                sucesso: false,
+                mensagem: 'Dados do agendamento inválidos.',
+                codigo: 'DADOS_INVALIDOS'
+            });
+        }
+
+        const {
+            data,
+            hora,
+            profissionalId,
+            clienteNome,
+            servico,
+            valor
+        } = req.body;
+
+        if (
+            !data ||
+            !hora ||
+            !profissionalId ||
+            !clienteNome ||
+            !servico ||
+            valor === undefined
+        ) {
+            return res.status(400).json({
+                sucesso: false,
+                mensagem: 'Informe todos os dados obrigatórios do agendamento.',
+                codigo: 'CAMPOS_OBRIGATORIOS'
+            });
+        }
+
+        const agendamento = await criarAgendamentoAdmin({
+            data,
+            hora,
+            profissionalId,
+            clienteNome,
+            servico,
+            valor
+        });
+
+        return res.status(201).json({
+            sucesso: true,
+            mensagem: 'Agendamento administrativo criado com sucesso!',
+            agendamento
+        });
+
+    } catch (error) {
+        return tratarErroAgendamento(error, res);
+    }
+}
+
+
+/*
+ * PUT /api/agendamentos/admin/:id
+ *
+ * Edição completa de agendamento pelo painel administrativo.
+ */
+async function editarAdmin(req, res) {
+    try {
+        const { id } = req.params;
+
+        if (
+            !req.body ||
+            typeof req.body !== 'object' ||
+            Array.isArray(req.body)
+        ) {
+            return res.status(400).json({
+                sucesso: false,
+                mensagem: 'Dados do agendamento inválidos.',
+                codigo: 'DADOS_INVALIDOS'
+            });
+        }
+
+        const {
+            data,
+            hora,
+            profissionalId,
+            clienteNome,
+            servico,
+            valor,
+            pagamentoForma
+        } = req.body;
+
+        if (
+            !data ||
+            !hora ||
+            !profissionalId ||
+            !clienteNome ||
+            !servico ||
+            valor === undefined ||
+            pagamentoForma === undefined
+        ) {
+            return res.status(400).json({
+                sucesso: false,
+                mensagem: 'Informe todos os dados obrigatórios para editar o agendamento.',
+                codigo: 'CAMPOS_OBRIGATORIOS'
+            });
+        }
+
+        const agendamento = await editarAgendamentoAdmin(id, {
+            data,
+            hora,
+            profissionalId,
+            clienteNome,
+            servico,
+            valor,
+            pagamentoForma
+        });
+
+        return res.status(200).json({
+            sucesso: true,
+            mensagem: 'Agendamento atualizado com sucesso!',
+            agendamento
+        });
+
+    } catch (error) {
+        return tratarErroAgendamento(error, res);
+    }
+}
+
+
+/*
+ * DELETE /api/agendamentos/admin/:id
+ *
+ * Cancelamento de agendamento pelo painel administrativo.
+ */
+async function cancelarAdmin(req, res) {
+    try {
+        const { id } = req.params;
+
+        const agendamento = await cancelarAgendamentoAdmin(id);
+
+        return res.status(200).json({
+            sucesso: true,
+            mensagem: 'Agendamento cancelado com sucesso!',
+            agendamento
+        });
+
+    } catch (error) {
+        return tratarErroAgendamento(error, res);
+    }
+}
+
+
+
+/*
+ * Centraliza o tratamento de erros dos dois fluxos.
+ */
+function tratarErroAgendamento(error, res) {
+
+    if (error.statusCode && error.code) {
+        return res.status(error.statusCode).json({
+            sucesso: false,
+            mensagem: error.message,
+            codigo: error.code
+        });
+    }
+
+    console.error('Erro inesperado ao criar agendamento:', error);
+
+    return res.status(500).json({
+        sucesso: false,
+        mensagem: 'Não foi possível realizar o agendamento.',
+        codigo: 'ERRO_INTERNO'
+    });
+}
+
 module.exports = {
-    criar
+    criar,
+    criarAdmin,
+    editarAdmin,
+    cancelarAdmin
 };

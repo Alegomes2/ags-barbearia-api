@@ -15,6 +15,9 @@ const horarioRoutes = require('./routes/horarioRoutes');
 // Importa as rotas de agendamentos.
 const agendamentoRoutes = require('./routes/agendamentoRoutes');
 
+// Importa as rotas do Admin
+const adminRoutes = require('./routes/adminRoutes');
+
 const app = express();
 
 // Permite requisições HTTP de outros endereços.
@@ -25,6 +28,10 @@ app.use(express.json());
 
 // Registra o endpoint POST /api/agendamentos.
 app.use('/api/agendamentos', agendamentoRoutes);
+
+// Registra o endpoint POST /api/Admin
+app.use('/api/admin', adminRoutes);
+
 
 // Define a porta do servidor.
 const PORT = process.env.PORT || 3000;

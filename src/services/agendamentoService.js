@@ -386,8 +386,561 @@ async function criarAgendamento(dados) {
     return resultado;
 }
 
+
+/*
+ * Cria um agendamento manual pelo painel administrativo.
+ *
+ * Diferentemente do fluxo público, recebe o valor informado
+ * pelo administrador e não utiliza o catálogo de preços.
+ */
+async function criarAgendamentoAdmin(dados) {
+
+    if (!dados || typeof dados !== 'object' || Array.isArray(dados)) {
+        throw new ErroAplicacao(
+            'Dados do agendamento inválidos.',
+            'DADOS_INVALIDOS'
+        );
+    }
+
+    const {
+        data,
+        hora,
+        profissionalId,
+        clienteNome,
+        servico,
+        valor
+    } = dados;
+
+    // Reaproveita as validações já existentes.
+    validarDataAgendamento(data);
+    validarHorarioAgendamento(hora);
+
+    const profissional = buscarProfissionalPorId(profissionalId);
+
+    if (!profissional || !profissional.ativo) {
+        throw new ErroAplicacao(
+            'Profissional não encontrado ou inativo.',
+            'PROFISSIONAL_INVALIDO'
+        );
+    }
+
+    if (
+        typeof clienteNome !== 'string' ||
+        clienteNome.trim().length < 2 ||
+        clienteNome.trim().length > 100
+    ) {
+        throw new ErroAplicacao(
+            'Informe um nome válido de até 100 caracteres.',
+            'CLIENTE_NOME_INVALIDO'
+        );
+    }
+
+    if (
+        typeof servico !== 'string' ||
+        servico.trim().length < 2 ||
+        servico.trim().length > 100
+    ) {
+        throw new ErroAplicacao(
+            'Informe um serviço válido.',
+            'SERVICO_INVALIDO'
+        );
+    }
+
+    if (
+        typeof valor !== 'number' ||
+        !Number.isFinite(valor) ||
+        valor < 0
+    ) {
+        throw new ErroAplicacao(
+            'Informe um valor válido para o serviço.',
+            'VALOR_INVALIDO'
+        );
+    }
+
+    const nomeCliente = clienteNome.trim();
+    const nomeServico = servico.trim();
+    const dataProf = `${data}#${profissionalId}`;
+
+    // Utiliza os mesmos identificadores do fluxo público.
+    const agendamentoId = `ag_${data}_${hora}_${profissionalId}`;
+    const horarioId = `slot_${data}_${hora}_${profissionalId}`;
+
+    const agendamentoRef = db
+        .collection('agendamentos')
+        .doc(agendamentoId);
+
+    const horarioRef = db
+        .collection('horarios_ocupados')
+        .doc(horarioId);
+
+    // Consulta os horários ocupados do profissional.
+    const horariosQuery = db
+        .collection('horarios_ocupados')
+        .where('dataProf', '==', dataProf);
+
+    // Consulta os agendamentos da data para verificar
+    // possíveis registros antigos sem horário ocupado.
+    const agendamentosQuery = db
+        .collection('agendamentos')
+        .where('dataISO', '==', data);
+
+    const resultado = await db.runTransaction(async (transaction) => {
+
+        // Todas as leituras acontecem antes das gravações.
+        const agendamentoExistente = await transaction.get(agendamentoRef);
+        const horarioExistente = await transaction.get(horarioRef);
+        const horariosDoDia = await transaction.get(horariosQuery);
+        const agendamentosDoDia = await transaction.get(agendamentosQuery);
+
+        const horarioJaOcupado = horariosDoDia.docs.some(documento => {
+            const registro = documento.data();
+
+            return (
+                registro.hora === hora &&
+                registro.status === 'ocupado'
+            );
+        });
+
+        const agendamentoJaExiste = agendamentosDoDia.docs.some(documento => {
+            const registro = documento.data();
+
+            return (
+                registro.profissional === profissionalId &&
+                registro.hora === hora
+            );
+        });
+
+        if (
+            agendamentoExistente.exists ||
+            horarioExistente.exists ||
+            horarioJaOcupado ||
+            agendamentoJaExiste
+        ) {
+            throw new ErroAplicacao(
+                'Este horário já foi reservado. Escolha outro.',
+                'HORARIO_INDISPONIVEL',
+                409
+            );
+        }
+
+        // Agendamento administrativo começa como cliente comum.
+        const novoAgendamento = {
+            dataISO: data,
+            hora,
+            profissional: profissionalId,
+            diaProf: dataProf,
+            barbeiroNome: profissional.nome,
+
+            clienteNome: nomeCliente,
+            cliente: nomeCliente,
+
+            servico: nomeServico,
+            valor,
+            servicoNome: nomeServico,
+            servicoValor: valor,
+
+            produtos: [],
+            totalProdutos: 0,
+
+            raclub: { status: 'nao' },
+            raclubMembro: false,
+            clienteTipo: 'cliente',
+            tags: [],
+
+            total: valor,
+
+            bloqueado: false,
+            pagamentoForma: '',
+
+            createdAt: admin.firestore.FieldValue.serverTimestamp()
+        };
+
+        const novoHorarioOcupado = {
+            dataProf,
+            data,
+            hora,
+            profissionalId,
+            status: 'ocupado',
+            agendamentoId,
+
+            createdAt: admin.firestore.FieldValue.serverTimestamp()
+        };
+
+        // Grava os dois documentos na mesma transação.
+        transaction.create(agendamentoRef, novoAgendamento);
+        transaction.create(horarioRef, novoHorarioOcupado);
+
+        return {
+            id: agendamentoId,
+            data,
+            hora,
+            profissional: profissional.nome,
+            clienteNome: nomeCliente,
+            servico: nomeServico,
+            valor
+        };
+    });
+
+    return resultado;
+}
+
+
+/*
+ * Edita um agendamento pelo painel administrativo.
+ *
+ * Atualiza o agendamento e seus horários ocupados
+ * dentro de uma única transação do Firestore.
+ */
+async function editarAgendamentoAdmin(agendamentoId, dados) {
+
+    if (
+        typeof agendamentoId !== 'string' ||
+        !agendamentoId.trim()
+    ) {
+        throw new ErroAplicacao(
+            'Identificador do agendamento inválido.',
+            'AGENDAMENTO_ID_INVALIDO'
+        );
+    }
+
+    if (!dados || typeof dados !== 'object' || Array.isArray(dados)) {
+        throw new ErroAplicacao(
+            'Dados do agendamento inválidos.',
+            'DADOS_INVALIDOS'
+        );
+    }
+
+    const {
+        data,
+        hora,
+        profissionalId,
+        clienteNome,
+        servico,
+        valor,
+        pagamentoForma
+    } = dados;
+
+    // Valida os dados recebidos.
+    validarDataAgendamento(data);
+    validarHorarioAgendamento(hora);
+
+    const profissional = buscarProfissionalPorId(profissionalId);
+
+    if (!profissional || !profissional.ativo) {
+        throw new ErroAplicacao(
+            'Profissional não encontrado ou inativo.',
+            'PROFISSIONAL_INVALIDO'
+        );
+    }
+
+    if (
+        typeof clienteNome !== 'string' ||
+        clienteNome.trim().length < 2 ||
+        clienteNome.trim().length > 100
+    ) {
+        throw new ErroAplicacao(
+            'Informe um nome válido de até 100 caracteres.',
+            'CLIENTE_NOME_INVALIDO'
+        );
+    }
+
+    if (
+        typeof servico !== 'string' ||
+        servico.trim().length < 2 ||
+        servico.trim().length > 100
+    ) {
+        throw new ErroAplicacao(
+            'Informe um serviço válido.',
+            'SERVICO_INVALIDO'
+        );
+    }
+
+    if (
+        typeof valor !== 'number' ||
+        !Number.isFinite(valor) ||
+        valor < 0
+    ) {
+        throw new ErroAplicacao(
+            'Informe um valor válido para o serviço.',
+            'VALOR_INVALIDO'
+        );
+    }
+
+    if (
+        typeof pagamentoForma !== 'string' ||
+        pagamentoForma.length > 50
+    ) {
+        throw new ErroAplicacao(
+            'Forma de pagamento inválida.',
+            'PAGAMENTO_INVALIDO'
+        );
+    }
+
+    const nomeCliente = clienteNome.trim();
+    const nomeServico = servico.trim();
+    const novaDataProf = `${data}#${profissionalId}`;
+
+    const agendamentoRef = db
+        .collection('agendamentos')
+        .doc(agendamentoId);
+
+    const agendamentosQuery = db
+        .collection('agendamentos')
+        .where('dataISO', '==', data);
+
+    const horariosQuery = db
+        .collection('horarios_ocupados')
+        .where('dataProf', '==', novaDataProf);
+
+    const resultado = await db.runTransaction(async (transaction) => {
+
+        // 1. Busca o agendamento original.
+        const agendamentoSnap = await transaction.get(agendamentoRef);
+
+        if (!agendamentoSnap.exists) {
+            throw new ErroAplicacao(
+                'Agendamento não encontrado.',
+                'AGENDAMENTO_NAO_ENCONTRADO',
+                404
+            );
+        }
+
+        const agendamentoAtual = agendamentoSnap.data();
+
+        // 2. Identifica os dados antigos.
+        const dataAntiga = agendamentoAtual.dataISO;
+        const horaAntiga = agendamentoAtual.hora;
+        const profissionalAntigo = agendamentoAtual.profissional;
+
+        const dataProfAntiga =
+            agendamentoAtual.diaProf ||
+            `${dataAntiga}#${profissionalAntigo}`;
+
+        const horarioIdAntigo =
+            `slot_${dataAntiga}_${horaAntiga}_${profissionalAntigo}`;
+
+        const horarioIdNovo =
+            `slot_${data}_${hora}_${profissionalId}`;
+
+        const horarioRefAntigo = db
+            .collection('horarios_ocupados')
+            .doc(horarioIdAntigo);
+
+        const horarioRefNovo = db
+            .collection('horarios_ocupados')
+            .doc(horarioIdNovo);
+
+        const horariosAntigosQuery = db
+            .collection('horarios_ocupados')
+            .where('dataProf', '==', dataProfAntiga);
+
+        // 3. Faz todas as leituras antes das gravações.
+        const [
+            horarioAntigoSnap,
+            horarioNovoSnap,
+            horariosNovosSnap,
+            agendamentosNovosSnap,
+            horariosAntigosSnap
+        ] = await Promise.all([
+            transaction.get(horarioRefAntigo),
+            transaction.get(horarioRefNovo),
+            transaction.get(horariosQuery),
+            transaction.get(agendamentosQuery),
+            transaction.get(horariosAntigosQuery)
+        ]);
+
+        const mesmoHorario =
+            dataAntiga === data &&
+            horaAntiga === hora &&
+            profissionalAntigo === profissionalId;
+
+        // 4. Verifica se o novo horário pertence a outro agendamento.
+        const horarioOcupado = horariosNovosSnap.docs.some((documento) => {
+            const registro = documento.data();
+
+            return (
+                registro.hora === hora &&
+                registro.status === 'ocupado' &&
+                registro.agendamentoId !== agendamentoId
+            );
+        });
+
+        const outroAgendamento = agendamentosNovosSnap.docs.some((documento) => {
+            if (documento.id === agendamentoId) {
+                return false;
+            }
+
+            const registro = documento.data();
+
+            return (
+                registro.profissional === profissionalId &&
+                registro.hora === hora
+            );
+        });
+
+        const documentoNovoPertenceAOutro =
+            horarioNovoSnap.exists &&
+            horarioNovoSnap.data().agendamentoId !== agendamentoId;
+
+        if (
+            !mesmoHorario &&
+            (horarioOcupado || outroAgendamento || documentoNovoPertenceAOutro)
+        ) {
+            throw new ErroAplicacao(
+                'Este horário já foi reservado. Escolha outro.',
+                'HORARIO_INDISPONIVEL',
+                409
+            );
+        }
+
+        // 5. Atualiza os dados do agendamento.
+        const atualizacao = {
+            dataISO: data,
+            hora,
+            profissional: profissionalId,
+            diaProf: novaDataProf,
+            barbeiroNome: profissional.nome,
+
+            clienteNome: nomeCliente,
+            cliente: nomeCliente,
+
+            servico: nomeServico,
+            servicoNome: nomeServico,
+            servicoValor: valor,
+            valor,
+            total: valor + (Number(agendamentoAtual.totalProdutos) || 0),
+
+            pagamentoForma,
+
+            updatedAt: admin.firestore.FieldValue.serverTimestamp()
+        };
+
+        // 6. Libera o horário antigo se ele mudou.
+        if (!mesmoHorario && horarioAntigoSnap.exists) {
+            transaction.delete(horarioRefAntigo);
+        }
+
+        // 7. Cria ou atualiza a reserva do novo horário.
+        if (!mesmoHorario || !horarioNovoSnap.exists) {
+            transaction.set(horarioRefNovo, {
+                dataProf: novaDataProf,
+                data,
+                hora,
+                profissionalId,
+                status: 'ocupado',
+                agendamentoId,
+                createdAt: admin.firestore.FieldValue.serverTimestamp()
+            });
+        }
+
+        // 8. Atualiza o agendamento original.
+        transaction.update(agendamentoRef, atualizacao);
+
+        return {
+            id: agendamentoId,
+            data,
+            hora,
+            profissional: profissional.nome,
+            clienteNome: nomeCliente,
+            servico: nomeServico,
+            valor,
+            pagamentoForma
+        };
+    });
+
+    return resultado;
+}
+
+
+/*
+ * Cancela um agendamento pelo painel administrativo.
+ *
+ * Exclui o agendamento e libera o horário ocupado
+ * dentro de uma única transação do Firestore.
+ */
+async function cancelarAgendamentoAdmin(agendamentoId) {
+
+    if (
+        typeof agendamentoId !== 'string' ||
+        !agendamentoId.trim()
+    ) {
+        throw new ErroAplicacao(
+            'Identificador do agendamento inválido.',
+            'AGENDAMENTO_ID_INVALIDO'
+        );
+    }
+
+    const agendamentoRef = db
+        .collection('agendamentos')
+        .doc(agendamentoId);
+
+    const resultado = await db.runTransaction(async (transaction) => {
+
+        // 1. Busca o agendamento.
+        const agendamentoSnap = await transaction.get(agendamentoRef);
+
+        if (!agendamentoSnap.exists) {
+            throw new ErroAplicacao(
+                'Agendamento não encontrado.',
+                'AGENDAMENTO_NAO_ENCONTRADO',
+                404
+            );
+        }
+
+        const agendamento = agendamentoSnap.data();
+
+        // 2. Identifica o horário ocupado.
+        const data = agendamento.dataISO;
+        const hora = agendamento.hora;
+        const profissionalId = agendamento.profissional;
+
+        if (!data || !hora || !profissionalId) {
+            throw new ErroAplicacao(
+                'Não foi possível identificar o horário do agendamento.',
+                'DADOS_AGENDAMENTO_INVALIDOS'
+            );
+        }
+
+        const horarioId =
+            `slot_${data}_${hora}_${profissionalId}`;
+
+        const horarioRef = db
+            .collection('horarios_ocupados')
+            .doc(horarioId);
+
+        // 3. Busca o slot antes de realizar gravações.
+        const horarioSnap = await transaction.get(horarioRef);
+
+        // 4. Exclui o agendamento.
+        transaction.delete(agendamentoRef);
+
+        // 5. Exclui o slot somente se pertencer a este agendamento.
+        if (
+            horarioSnap.exists &&
+            horarioSnap.data().agendamentoId === agendamentoId
+        ) {
+            transaction.delete(horarioRef);
+        }
+
+        return {
+            id: agendamentoId,
+            data,
+            hora,
+            profissional: profissionalId
+        };
+    });
+
+    return resultado;
+}
+
+
+
+
 // Exporta o serviço e a classe de erro para uso no controller.
 module.exports = {
     criarAgendamento,
+    criarAgendamentoAdmin,
+    editarAgendamentoAdmin,
+    cancelarAgendamentoAdmin,
     ErroAplicacao
 };

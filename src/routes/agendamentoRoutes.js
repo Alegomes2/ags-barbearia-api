@@ -2,22 +2,48 @@
 /*
  * ROTAS DE AGENDAMENTOS
  *
- * Responsabilidade:
- * Definir os endpoints HTTP utilizados
- * para criar e gerenciar agendamentos.
+ * Define os endpoints HTTP para criação
+ * e edição de agendamentos.
  */
 
 const express = require('express');
 const router = express.Router();
 
-// Importa o controller.
 const agendamentoController = require('../controllers/agendamentoController');
 
-// Importa o middleware de autenticação.
 const autenticarUsuario = require('../middlewares/autenticarUsuario');
+const autenticarAdmin = require('../middlewares/autenticarAdmin');
 
 // POST /api/agendamentos
-// Primeiro verifica o token; depois executa o controller.
-router.post('/', autenticarUsuario, agendamentoController.criar);
+// Criação pelo site público.
+router.post(
+    '/',
+    autenticarUsuario,
+    agendamentoController.criar
+);
+
+// POST /api/agendamentos/admin
+// Criação manual pelo painel administrativo.
+router.post(
+    '/admin',
+    autenticarAdmin,
+    agendamentoController.criarAdmin
+);
+
+// PUT /api/agendamentos/admin/:id
+// Edição completa pelo painel administrativo.
+router.put(
+    '/admin/:id',
+    autenticarAdmin,
+    agendamentoController.editarAdmin
+);
+
+// DELETE /api/agendamentos/admin/:id
+// Cancelamento pelo painel administrativo.
+router.delete(
+    '/admin/:id',
+    autenticarAdmin,
+    agendamentoController.cancelarAdmin
+);
 
 module.exports = router;
