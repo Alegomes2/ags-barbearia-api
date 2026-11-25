@@ -23,8 +23,24 @@ const adminRoutes = require('./routes/adminRoutes');
 
 const app = express();
 
-// Permite requisições HTTP de outros endereços.
-app.use(cors());
+// Domínios autorizados a acessar a API.
+const allowedOrigins = [
+    'https://ags-barbearia-site.vercel.app',
+    'https://ags-barbearia-admin.vercel.app',
+    'http://localhost:5500'
+];
+
+// Configuração de segurança CORS.
+app.use(cors({
+    origin: (origin, callback) => {
+        // Permite ferramentas sem origem de navegador, como Postman e chamadas servidor-servidor.
+        if (!origin || allowedOrigins.includes(origin)) {
+            return callback(null, true);
+        }
+
+        return callback(new Error('Origem não permitida pelo CORS'));
+    }
+}));
 
 // Permite que o Express interprete requisições com JSON.
 app.use(express.json());
