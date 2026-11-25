@@ -1,21 +1,26 @@
 
 const admin = require('firebase-admin');
 
-// Importa as credenciais privadas da conta de serviço.
-// Este arquivo fica somente no backend e nunca deve ser publicado.
-const serviceAccount = require('../../serviceAccountKey.json');
+// Verifica se as credenciais foram configuradas no ambiente.
+let serviceAccount;
+
+if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+    // Produção: carrega as credenciais da variável de ambiente.
+    serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+} else {
+    // Desenvolvimento local: utiliza o arquivo JSON privado.
+    serviceAccount = require('../../serviceAccountKey.json');
+}
 
 // Inicializa o Firebase Admin SDK.
-// Ele permite que nosso backend acesse os serviços do Firebase.
 admin.initializeApp({
     credential: admin.credential.cert(serviceAccount)
 });
 
-// Cria a conexão com o banco de dados Firestore.
+// Cria a conexão com o Firestore.
 const db = admin.firestore();
 
-// Exporta o banco e o Admin SDK para serem utilizados
-// pelos controllers e services do restante da aplicação.
+// Exporta o banco e o Admin SDK.
 module.exports = {
     db,
     admin

@@ -1,4 +1,3 @@
-
 /*
  * SERVIÇO DE AGENDAMENTOS
  *
@@ -35,6 +34,45 @@ class ErroAplicacao extends Error {
         this.code = code;
         this.statusCode = statusCode;
     }
+}
+
+/*
+ * Remove caracteres que não sejam números.
+ * Também remove o código do Brasil (55), quando presente.
+ */
+function normalizarTelefone(telefone) {
+    if (typeof telefone !== 'string') {
+        return '';
+    }
+
+    let numero = telefone.replace(/\D/g, '');
+
+    if (
+        (numero.length === 12 || numero.length === 13) &&
+        numero.startsWith('55')
+    ) {
+        numero = numero.slice(2);
+    }
+
+    return numero;
+}
+
+/*
+ * Formata o telefone para manter o mesmo padrão
+ * utilizado pelo painel administrativo.
+ */
+function formatarTelefone(telefone) {
+    const numero = normalizarTelefone(telefone);
+
+    if (numero.length === 11) {
+        return `(${numero.slice(0, 2)}) ${numero.slice(2, 7)}-${numero.slice(7)}`;
+    }
+
+    if (numero.length === 10) {
+        return `(${numero.slice(0, 2)}) ${numero.slice(2, 6)}-${numero.slice(6)}`;
+    }
+
+    return numero;
 }
 
 /*
@@ -166,6 +204,7 @@ async function criarAgendamento(dados) {
         hora,
         profissionalId,
         clienteNome,
+        clienteTelefone,
         servico,
         produtos = [],
         raclub = { status: 'nao' }
@@ -196,6 +235,21 @@ async function criarAgendamento(dados) {
             'CLIENTE_NOME_INVALIDO'
         );
     }
+
+    // Normaliza e valida o telefone do cliente.
+    const telefoneNormalizado = normalizarTelefone(clienteTelefone);
+
+    if (
+        telefoneNormalizado.length !== 10 &&
+        telefoneNormalizado.length !== 11
+    ) {
+        throw new ErroAplicacao(
+            'Informe um telefone válido com DDD.',
+            'CLIENTE_TELEFONE_INVALIDO'
+        );
+    }
+
+    const telefoneFormatado = formatarTelefone(clienteTelefone);
 
     // Garante que a lista de produtos seja um array.
     if (!Array.isArray(produtos)) {
@@ -288,6 +342,13 @@ async function criarAgendamento(dados) {
         .collection('horarios_ocupados')
         .where('dataProf', '==', dataProf);
 
+    // Consulta os clientes para localizar o cadastro pelo telefone.
+    // Esta busca considera telefones antigos já salvos com formatação.
+    const clientesQuery = db.collection('clientes');
+
+    // Gera uma referência para usar somente se o cliente ainda não existir.
+    const clienteRefNovo = db.collection('clientes').doc();
+
     /*
      * Inicia a transação para manter os registros consistentes.
      *
@@ -302,6 +363,15 @@ async function criarAgendamento(dados) {
 
         // Consulta os horários já registrados para esse profissional.
         const horariosDoDia = await transaction.get(horariosQuery);
+
+        // Busca os clientes cadastrados antes de iniciar qualquer gravação.
+        const clientesSnap = await transaction.get(clientesQuery);
+
+        // Compara os telefones sem considerar espaços, parênteses ou hífen.
+        const clienteExistente = clientesSnap.docs.find(documento => {
+            const cliente = documento.data();
+            return normalizarTelefone(cliente.phone) === telefoneNormalizado;
+        });
 
         // Procura um registro ocupado no mesmo horário.
         const horarioJaOcupado = horariosDoDia.docs.some(documento => {
@@ -322,6 +392,33 @@ async function criarAgendamento(dados) {
             );
         }
 
+        // Define o cliente e preserva os dados comerciais existentes.
+        let clienteId;
+
+        if (clienteExistente) {
+            clienteId = clienteExistente.id;
+
+            // Atualiza somente nome, telefone e data de atualização.
+            // type, status, value e payDay são preservados.
+            transaction.update(clienteExistente.ref, {
+                name: clienteNome.trim(),
+                phone: telefoneFormatado,
+                updatedAt: admin.firestore.FieldValue.serverTimestamp()
+            });
+        } else {
+            clienteId = clienteRefNovo.id;
+
+            transaction.create(clienteRefNovo, {
+                name: clienteNome.trim(),
+                phone: telefoneFormatado,
+                type: 'cliente',
+                value: 0,
+                payDay: null,
+                status: 'ativo',
+                createdAt: admin.firestore.FieldValue.serverTimestamp()
+            });
+        }
+
         // Monta o documento completo do agendamento.
         const novoAgendamento = {
             dataISO: data,
@@ -332,6 +429,8 @@ async function criarAgendamento(dados) {
 
             clienteNome: clienteNome.trim(),
             cliente: clienteNome.trim(),
+            clienteTelefone: telefoneFormatado,
+            clienteId,
 
             servico: pedido.servico.nome,
             valor: pedido.servico.valor,
@@ -379,13 +478,13 @@ async function criarAgendamento(dados) {
             hora,
             profissional: profissional.nome,
             clienteNome: clienteNome.trim(),
+            clienteId,
             pedido
         };
     });
 
     return resultado;
 }
-
 
 /*
  * Cria um agendamento manual pelo painel administrativo.
@@ -850,7 +949,6 @@ async function editarAgendamentoAdmin(agendamentoId, dados) {
 
     return resultado;
 }
-
 
 /*
  * Cancela um agendamento pelo painel administrativo.

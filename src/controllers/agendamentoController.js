@@ -37,6 +37,7 @@ async function criar(req, res) {
             hora,
             profissionalId,
             clienteNome,
+            clienteTelefone,
             servico,
             produtos,
             raclub
@@ -47,6 +48,7 @@ async function criar(req, res) {
             !hora ||
             !profissionalId ||
             !clienteNome ||
+            !clienteTelefone ||
             !servico
         ) {
             return res.status(400).json({
@@ -80,6 +82,7 @@ async function criar(req, res) {
             hora,
             profissionalId,
             clienteNome,
+            clienteTelefone,
             servico,
             produtos: produtos || [],
             raclub: raclub || { status: 'nao' }
