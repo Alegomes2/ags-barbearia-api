@@ -147,6 +147,11 @@ function calcularPedido(nomeServico, produtosSelecionados = []) {
 
 // Exporta a função principal para utilização
 // pelo controller de agendamentos.
+// As funções puras também são exportadas para
+// os testes automatizados (tests/catalogoService.test.js).
 module.exports = {
-    calcularPedido
+    calcularPedido,
+    validarServico,
+    validarProdutos,
+    paraCentavos
 };
