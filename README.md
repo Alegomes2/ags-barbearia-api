@@ -43,6 +43,7 @@ O objetivo é construir uma base segura, organizada e preparada para evoluir jun
 | CORS | Controle das origens autorizadas |
 | dotenv | Carregamento de variáveis de ambiente |
 | Nodemon | Reinicialização automática durante o desenvolvimento |
+| Vitest | Testes automatizados |
 | Git e GitHub | Versionamento e gerenciamento do código |
 
 ## 🏗️ Arquitetura
@@ -123,6 +124,10 @@ ags-barbearia-api/
 │   │   └── profissionalService.js
 │   │
 │   └── server.js
+│
+├── tests/
+│   ├── agendamentoService.test.js
+│   └── catalogoService.test.js
 │
 ├── .gitignore
 ├── package.json
@@ -530,6 +535,29 @@ http://localhost:3000
 ```
 
 A resposta deverá indicar que a API está online.
+
+## 🧪 Testes
+
+O projeto possui testes automatizados com [Vitest](https://vitest.dev/), cobrindo as regras de negócio do agendamento sem precisar de Firestore real ou credencial do Firebase (o acesso ao banco é simulado nos testes).
+
+### O que é testado
+
+- Validação de data (formato `YYYY-MM-DD`, data existente no calendário, data passada) e horário (expediente 09:00–18:00, intervalos de 60 minutos).
+- Normalização e formatação de telefone (remoção do código do Brasil, 10–11 dígitos).
+- Validação do nome do cliente (2–100 caracteres).
+- Validação de serviço e produtos contra os catálogos oficiais.
+- Cálculo de valores em centavos (sem erro de ponto flutuante) e rejeição de preços enviados pelo navegador.
+- IDs determinísticos de agendamento e slot (`ag_<data>_<hora>_<profissional>` / `slot_<data>_<hora>_<profissional>`).
+- Rejeição com `409 HORARIO_INDISPONIVEL` quando o horário já está reservado.
+
+### Como rodar
+
+```bash
+npm install
+npm test
+```
+
+Os testes ficam em `tests/` e usam `vitest run` (execução única, sem watch).
 
 ## ⚙️ Variáveis de ambiente
 
