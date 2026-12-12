@@ -1035,10 +1035,18 @@ async function cancelarAgendamentoAdmin(agendamentoId) {
 
 
 // Exporta o serviço e a classe de erro para uso no controller.
+// As funções puras também são exportadas para os testes
+// automatizados (tests/agendamentoService.test.js). Elas não
+// acessam o Firestore e podem ser testadas sem credencial.
 module.exports = {
     criarAgendamento,
     criarAgendamentoAdmin,
     editarAgendamentoAdmin,
     cancelarAgendamentoAdmin,
-    ErroAplicacao
+    ErroAplicacao,
+    validarDataAgendamento,
+    validarHorarioAgendamento,
+    normalizarTelefone,
+    formatarTelefone,
+    obterDataAtual
 };
