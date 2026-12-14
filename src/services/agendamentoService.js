@@ -9,9 +9,39 @@
  * de agendamento e horário ocupado consistentes.
  */
 
-const { db, admin } = require('../config/firebase');
 const { calcularPedido } = require('./catalogoService');
 const { buscarProfissionalPorId } = require('./profissionalService');
+
+/*
+ * ACESSO AO FIRESTORE (CARREGAMENTO PREGUIÇOSO)
+ *
+ * O módulo src/config/firebase.js NÃO é carregado na importação
+ * deste serviço: ele exige credencial (serviceAccountKey.json ou
+ * FIREBASE_SERVICE_ACCOUNT) e inicializa o Firebase Admin SDK.
+ * Carregá-lo no topo fazia qualquer teste que importasse este
+ * serviço bater no Firestore real, porque o vi.mock do Vitest
+ * não intercepta de forma confiável o require() CommonJS feito
+ * dentro de um módulo CommonJS importado por um teste ESM.
+ *
+ * Em produção os controllers chamam as funções com um único
+ * argumento e o Firebase real é carregado aqui, na primeira
+ * chamada que realmente precisa dele, e reutilizado depois.
+ * Nos testes, o segundo argumento opcional `deps` injeta um
+ * banco falso ({ db, admin }) e o Firebase real nunca é tocado.
+ */
+let firebaseCarregado;
+
+function obterFirebase(deps) {
+    if (deps && deps.db && deps.admin) {
+        return deps;
+    }
+
+    if (!firebaseCarregado) {
+        firebaseCarregado = require('../config/firebase');
+    }
+
+    return firebaseCarregado;
+}
 
 /*
  * ERRO DE APLICAÇÃO
@@ -189,7 +219,7 @@ function validarHorarioAgendamento(hora) {
  * Os preços são calculados novamente pelo backend,
  * utilizando os catálogos oficiais.
  */
-async function criarAgendamento(dados) {
+async function criarAgendamento(dados, deps) {
 
     // Verifica se os dados recebidos possuem o formato esperado.
     if (!dados || typeof dados !== 'object' || Array.isArray(dados)) {
@@ -319,6 +349,11 @@ async function criarAgendamento(dados) {
 
     // Identifica se o cliente já é membro.
     const isRaClub = raclubSeguro.status === 'membro';
+
+    // Só carrega o Firebase aqui, quando a gravação vai acontecer:
+    // as validações acima não precisam dele. Nos testes, `deps`
+    // injeta o banco falso e o Firebase real nunca é carregado.
+    const { db, admin } = obterFirebase(deps);
 
     // Cria a chave utilizada para identificar a agenda do dia.
     const dataProf = `${data}#${profissionalId}`;
@@ -492,7 +527,7 @@ async function criarAgendamento(dados) {
  * Diferentemente do fluxo público, recebe o valor informado
  * pelo administrador e não utiliza o catálogo de preços.
  */
-async function criarAgendamentoAdmin(dados) {
+async function criarAgendamentoAdmin(dados, deps) {
 
     if (!dados || typeof dados !== 'object' || Array.isArray(dados)) {
         throw new ErroAplicacao(
@@ -559,6 +594,8 @@ async function criarAgendamentoAdmin(dados) {
     const nomeCliente = clienteNome.trim();
     const nomeServico = servico.trim();
     const dataProf = `${data}#${profissionalId}`;
+
+    const { db, admin } = obterFirebase(deps);
 
     // Utiliza os mesmos identificadores do fluxo público.
     const agendamentoId = `ag_${data}_${hora}_${profissionalId}`;
@@ -690,7 +727,7 @@ async function criarAgendamentoAdmin(dados) {
  * Atualiza o agendamento e seus horários ocupados
  * dentro de uma única transação do Firestore.
  */
-async function editarAgendamentoAdmin(agendamentoId, dados) {
+async function editarAgendamentoAdmin(agendamentoId, dados, deps) {
 
     if (
         typeof agendamentoId !== 'string' ||
@@ -778,6 +815,8 @@ async function editarAgendamentoAdmin(agendamentoId, dados) {
     const nomeCliente = clienteNome.trim();
     const nomeServico = servico.trim();
     const novaDataProf = `${data}#${profissionalId}`;
+
+    const { db, admin } = obterFirebase(deps);
 
     const agendamentoRef = db
         .collection('agendamentos')
@@ -956,7 +995,7 @@ async function editarAgendamentoAdmin(agendamentoId, dados) {
  * Exclui o agendamento e libera o horário ocupado
  * dentro de uma única transação do Firestore.
  */
-async function cancelarAgendamentoAdmin(agendamentoId) {
+async function cancelarAgendamentoAdmin(agendamentoId, deps) {
 
     if (
         typeof agendamentoId !== 'string' ||
@@ -967,6 +1006,8 @@ async function cancelarAgendamentoAdmin(agendamentoId) {
             'AGENDAMENTO_ID_INVALIDO'
         );
     }
+
+    const { db, admin } = obterFirebase(deps);
 
     const agendamentoRef = db
         .collection('agendamentos')
