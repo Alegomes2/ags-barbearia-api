@@ -5,20 +5,31 @@
  * o cálculo via catálogo e o fluxo de criação com a transação
  * do Firestore simulada (mock).
  *
- * Não precisa de Firestore real nem de credencial: o módulo
- * src/config/firebase.js é substituído por um mock que simula
- * coleções, transação e serverTimestamp.
+ * Não precisa de Firestore real nem de credencial: o banco falso
+ * é injetado diretamente em criar(dados, { db, admin }).
+ * O serviço só carrega src/config/firebase.js quando nenhuma
+ * dependência é injetada, então importar o serviço aqui nunca
+ * toca no Firebase real.
+ *
+ * NÃO usar vi.mock('../src/config/firebase') aqui: ele não
+ * intercepta de forma confiável o require() CommonJS feito
+ * dentro do serviço, e foi exatamente isso que fez uma execução
+ * anterior gravar agendamentos de teste no Firestore real.
  *
  * Rodar com: npm test
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 
 /*
- * Mock do Firebase.
+ * Banco falso (fake) do Firebase, injetado explicitamente.
  *
- * O mock simula o mínimo que o agendamentoService usa:
+ * O fake simula o mínimo que o agendamentoService usa:
  * - db.collection(nome).doc(id) e .where(campo, op, valor);
+ * - db.collection('clientes') sem .where: devolve um objeto em
+ *   forma de consulta (query), para que transaction.get() o
+ *   reconheça como a consulta de clientes — é o mesmo caminho
+ *   que o serviço usa em produção;
  * - db.runTransaction(fn), que executa fn com uma transação falsa;
  * - transaction.get(doc | query), .create, .update, .set e .delete;
  * - admin.firestore.FieldValue.serverTimestamp().
@@ -27,8 +38,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * - slotExists: o documento slot_<data>_<hora>_<profissional> já existe;
  * - horariosDoDia: registros da coleção horarios_ocupados no dia;
  * - clientes: clientes já cadastrados (para o upsert por telefone).
+ *
+ * O fake NÃO persiste o que transaction.create grava: os
+ * documentos criados não passam a "existir" para as leituras
+ * seguintes. Isso é intencional e corresponde ao que os testes
+ * descrevem via `fake.state` — por exemplo, o teste de ID
+ * determinístico chama criarAgendamento duas vezes com os
+ * mesmos dados e espera o mesmo ID, sem 409 na segunda chamada.
  */
-const fake = vi.hoisted(() => {
+const fake = (() => {
     const state = {
         slotExists: false,
         horariosDoDia: [],
@@ -50,6 +68,10 @@ const fake = vi.hoisted(() => {
         deleted: [],
 
         get: async (refOrQuery) => {
+            if (!refOrQuery || typeof refOrQuery !== 'object') {
+                return { docs: [] };
+            }
+
             if (refOrQuery._kind === 'doc') {
                 if (refOrQuery.collection === 'horarios_ocupados') {
                     return { exists: state.slotExists, data: () => undefined };
@@ -95,6 +117,11 @@ const fake = vi.hoisted(() => {
 
     const db = {
         collection: (name) => ({
+            // Em forma de consulta: o serviço passa
+            // db.collection('clientes') direto para transaction.get(),
+            // que identifica a coleção por este campo.
+            _kind: 'query',
+            collection: name,
             doc: (id) => docRef(name, id === undefined ? 'cliente-auto-id' : id),
             where: (field, op, value) => queryRef(name, field, value)
         }),
@@ -108,14 +135,15 @@ const fake = vi.hoisted(() => {
     };
 
     return { state, db, admin, transaction };
-});
-
-vi.mock('../src/config/firebase', () => ({
-    db: fake.db,
-    admin: fake.admin
-}));
+})();
 
 import agendamentoService from '../src/services/agendamentoService';
+
+// Atalho: todo criarAgendamento dos testes recebe o banco falso
+// injetado. Sem isso, o serviço carregaria o Firebase real.
+function criar(dados) {
+    return criarAgendamento(dados, { db: fake.db, admin: fake.admin });
+}
 
 const {
     criarAgendamento,
@@ -279,7 +307,7 @@ describe('formatarTelefone', () => {
 
 describe('criarAgendamento', () => {
     it('cria o agendamento com IDs determinísticos e total do catálogo', async () => {
-        const resultado = await criarAgendamento(agendamentoValido);
+        const resultado = await criar(agendamentoValido);
 
         expect(resultado.id).toBe(`ag_${DATA_FUTURA}_10:00_carlos`);
         expect(resultado.profissional).toBe('Carlos');
@@ -290,7 +318,7 @@ describe('criarAgendamento', () => {
     });
 
     it('grava agendamento, slot ocupado e cliente novo na mesma transação', async () => {
-        await criarAgendamento(agendamentoValido);
+        await criar(agendamentoValido);
 
         const criados = Object.fromEntries(
             fake.transaction.created.map(([ref, dados]) => [ref.id, dados])
@@ -310,11 +338,11 @@ describe('criarAgendamento', () => {
     });
 
     it('gera o mesmo ID para os mesmos dados (ID determinístico)', async () => {
-        const primeiro = await criarAgendamento(agendamentoValido);
+        const primeiro = await criar(agendamentoValido);
 
         fake.transaction.created.length = 0;
 
-        const segundo = await criarAgendamento(agendamentoValido);
+        const segundo = await criar(agendamentoValido);
 
         expect(segundo.id).toBe(primeiro.id);
         expect(segundo.id).toBe(`ag_${DATA_FUTURA}_10:00_carlos`);
@@ -323,7 +351,7 @@ describe('criarAgendamento', () => {
     it('rejeita com 409 HORARIO_INDISPONIVEL quando o slot já existe', async () => {
         fake.state.slotExists = true;
 
-        const erro = await capturarErro(criarAgendamento(agendamentoValido));
+        const erro = await capturarErro(criar(agendamentoValido));
 
         expect(erro).toBeInstanceOf(ErroAplicacao);
         expect(erro.code).toBe('HORARIO_INDISPONIVEL');
@@ -334,7 +362,7 @@ describe('criarAgendamento', () => {
     it('rejeita com 409 quando há registro ocupado no mesmo horário', async () => {
         fake.state.horariosDoDia = [{ hora: '10:00', status: 'ocupado' }];
 
-        const erro = await capturarErro(criarAgendamento(agendamentoValido));
+        const erro = await capturarErro(criar(agendamentoValido));
 
         expect(erro.code).toBe('HORARIO_INDISPONIVEL');
         expect(erro.statusCode).toBe(409);
@@ -343,14 +371,14 @@ describe('criarAgendamento', () => {
     it('não rejeita quando o horário ocupado é outro', async () => {
         fake.state.horariosDoDia = [{ hora: '11:00', status: 'ocupado' }];
 
-        const resultado = await criarAgendamento(agendamentoValido);
+        const resultado = await criar(agendamentoValido);
 
         expect(resultado.id).toBe(`ag_${DATA_FUTURA}_10:00_carlos`);
     });
 
     it('rejeita nome com menos de 2 caracteres', async () => {
         const erro = await capturarErro(
-            criarAgendamento({ ...agendamentoValido, clienteNome: 'A' })
+            criar({ ...agendamentoValido, clienteNome: 'A' })
         );
 
         expect(erro.code).toBe('CLIENTE_NOME_INVALIDO');
@@ -358,7 +386,7 @@ describe('criarAgendamento', () => {
 
     it('rejeita nome com mais de 100 caracteres', async () => {
         const erro = await capturarErro(
-            criarAgendamento({ ...agendamentoValido, clienteNome: 'A'.repeat(101) })
+            criar({ ...agendamentoValido, clienteNome: 'A'.repeat(101) })
         );
 
         expect(erro.code).toBe('CLIENTE_NOME_INVALIDO');
@@ -366,7 +394,7 @@ describe('criarAgendamento', () => {
 
     it('rejeita telefone com 9 dígitos', async () => {
         const erro = await capturarErro(
-            criarAgendamento({ ...agendamentoValido, clienteTelefone: '999999999' })
+            criar({ ...agendamentoValido, clienteTelefone: '999999999' })
         );
 
         expect(erro.code).toBe('CLIENTE_TELEFONE_INVALIDO');
@@ -374,7 +402,7 @@ describe('criarAgendamento', () => {
 
     it('rejeita profissional inexistente', async () => {
         const erro = await capturarErro(
-            criarAgendamento({ ...agendamentoValido, profissionalId: 'rodrigo' })
+            criar({ ...agendamentoValido, profissionalId: 'rodrigo' })
         );
 
         expect(erro.code).toBe('PROFISSIONAL_INVALIDO');
@@ -382,7 +410,7 @@ describe('criarAgendamento', () => {
 
     it('rejeita serviço fora do catálogo', async () => {
         const erro = await capturarErro(
-            criarAgendamento({ ...agendamentoValido, servico: 'Corte Diamante' })
+            criar({ ...agendamentoValido, servico: 'Corte Diamante' })
         );
 
         expect(erro.code).toBe('CATALOGO_INVALIDO');
@@ -390,7 +418,7 @@ describe('criarAgendamento', () => {
 
     it('rejeita status do RA Club inválido', async () => {
         const erro = await capturarErro(
-            criarAgendamento({
+            criar({
                 ...agendamentoValido,
                 raclub: { status: 'vip' }
             })
@@ -404,7 +432,7 @@ describe('criarAgendamento', () => {
             { id: 'cliente-123', phone: '(21) 99999-8888', name: 'João Silva' }
         ];
 
-        const resultado = await criarAgendamento(agendamentoValido);
+        const resultado = await criar(agendamentoValido);
 
         expect(resultado.clienteId).toBe('cliente-123');
 
